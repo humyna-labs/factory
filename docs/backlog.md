@@ -446,6 +446,14 @@ coach reviews it before any "approved to run <sha>".
   the task if a file of that intersection is not named in the issue's "Existing tests affected" line. Evidence: the
   #49 restart of 2026-11-28 escalated because tests/unit/result-fixes-markdown.test.tsx, changed by #52 (#67) and by
   #49 (702fc26), was missing from that line.
+- [ ] **FL-45 Every path an issue asks the builder to change is writable, or the issue says how it gets done.** S, low.
+  Owner, 2026-11-29 (written only, not built; resume-sg#84): before an issue is opened, each file under Paths is
+  checked against the builder's write range (settings/builder.json deny rules, hooks/path-guard.sh R6 and B3) and the
+  Grants range (GRANTABLE in coordinator/src/grants.ts). A requirement outside both is rewritten as a test (for example
+  a source scan under tests/) or marked "needs an owner patch". Evidence: #84 listed eslint.config.js for new lint
+  rules; the builder may not write it and no Grants line can open it, so the task escalated after 3 builder attempts
+  (5.42 USD). The owner replaced the lint rules with source-scan tests in #84 and #87. A later check in the coordinator
+  could refuse to start a task whose Paths name a file outside both ranges.
 
 ## Needs live sessions or the human
 
