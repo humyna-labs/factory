@@ -12,8 +12,10 @@ import type { RoleResult, RoleRunner, RoleSession } from "./types.ts";
  *  blocked-once: one hook denial, seen both in guard.log and in the session result; then pass.
  *  review-tests-only: reviewer FAIL whose major findings are all under tests/ (a src/ minor too) (F18).
  *  review-mixed: reviewer FAIL with a major under tests/ and a major under src/ (F18).
- *  scratch-file: QA passes but also leaves tests/tmp_edit.py (F18). */
-export type StubStep = "pass" | "fail" | "no-report" | "out-of-scope" | "hang-once" | "test-defect" | "blocked-once" | "defect-out-of-scope" | "defect-missing-file" | "defect-range" | "review-tests-only" | "review-mixed" | "scratch-file";
+ *  scratch-file: QA passes but also leaves tests/tmp_edit.py (F18).
+ *  defect-with-fix: builder fixes src/styles/fix.css and names a test defect (F19, resume-sg#87 attempt 2).
+ *  pass-nochange: builder passes without writing anything (F19, resume-sg#87 attempt 3). */
+export type StubStep = "pass" | "fail" | "no-report" | "out-of-scope" | "hang-once" | "test-defect" | "blocked-once" | "defect-out-of-scope" | "defect-missing-file" | "defect-range" | "review-tests-only" | "review-mixed" | "scratch-file" | "defect-with-fix" | "pass-nochange";
 export type Scenario = Partial<Record<Role | "verify" | "red", StubStep[]>> & { changes?: string[] };
 export type Scenarios = Record<string, Scenario>;
 
@@ -86,7 +88,8 @@ export class StubRunner implements RoleRunner {
     }
     const slug = `issue-${s.issue.number}`;
     if (s.role === "qa") write(s.worktree, `tests/unit/${slug}.test.ts`, `// stub test for ${id}\nexport {};\n`);
-    if (s.role === "builder") {
+    if (s.role === "builder" && step === "defect-with-fix") write(s.worktree, "src/styles/fix.css", `/* fix from attempt ${s.attempt} */\n`);
+    if (s.role === "builder" && step !== "pass-nochange") {
       for (const rel of sc.changes ?? [`src/features/${slug}.ts`]) write(s.worktree, rel, `// stub implementation for ${id}, attempt ${s.attempt}\nexport const attempt = ${s.attempt};\n`);
     }
     if (step === "defect-out-of-scope") write(s.worktree, "tests/unit/sneaky.test.ts", "// out of scope\n");
@@ -98,6 +101,7 @@ export class StubRunner implements RoleRunner {
     }
     if (step === "test-defect") return { ok: false, turns: 1, costUsd: 0, blockedActions: 0, summary: `stub ${s.role} found a test defect`, testDefect: `tests/unit/${slug}.test.ts:1 contradicts AC1` };
     if (step === "defect-out-of-scope") return { ok: false, turns: 1, costUsd: 0, blockedActions: 0, summary: `stub ${s.role} edited a test and claims a defect`, testDefect: `tests/unit/${slug}.test.ts:1 contradicts AC1` };
+    if (step === "defect-with-fix") return { ok: false, turns: 1, costUsd: 0, blockedActions: 0, summary: `stub ${s.role} fixed src and found a test defect`, testDefect: `tests/unit/${slug}.test.ts:1 contradicts AC1` };
     if (step === "defect-range") return { ok: false, turns: 1, costUsd: 0, blockedActions: 0, summary: `stub ${s.role} found a test defect over a line range`, testDefect: `tests/unit/${slug}.test.ts:1-2 contradicts AC1` };
     if (step === "defect-missing-file") return { ok: false, turns: 1, costUsd: 0, blockedActions: 0, summary: `stub ${s.role} claims a defect in a file that does not exist`, testDefect: "tests/unit/nope.test.ts:3 contradicts AC1" };
     if (step === "blocked-once" && this.guardLog) {

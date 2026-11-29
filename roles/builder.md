@@ -68,8 +68,10 @@ then a space and the reason. A line in any other form is not a defect claim: the
 builder failure and does not send the task to QA.
 
 The coordinator then sends the task back to QA, at most twice per task. Use it only for a real contradiction,
-not for a test that is hard to pass. Your `src/` changes are discarded when the stage fails, so report the
-defect as soon as you are sure instead of working around it.
+not for a test that is hard to pass. When the only failure is a valid Test-defect (no out-of-scope write, a good
+report), your `src/` changes are kept as a commit "factory(impl): partial" and the next attempt continues from it
+(F19), so finish the `src/` work you can do before you report the defect. Any other failure discards all your
+changes. The next attempt is told which of the two happened, with the last review's blocker and major findings.
 
 ## Report (required, R-20)
 

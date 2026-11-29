@@ -23,7 +23,7 @@ import { appendReportIndex, checkReport, reportPath } from "./report.ts";
 import { assessRisk } from "./risk.ts";
 import { isoUtc, type RunsCsvWriter } from "./runs-csv.ts";
 import type { RoleRunner } from "./runner/types.ts";
-import { nonTestFiles, testOnlyFindings } from "./qa-routing.ts";
+import { blockingFindings, nonTestFiles, testOnlyFindings } from "./qa-routing.ts";
 import { outOfScope } from "./scope.ts";
 import { isTerminal, stateLabel, STAGES, STATES, transition, type Risk, type Stage, type State } from "./state.ts";
 import { STAGE_ROLE, taskId, type Issue, type Role, type StageOutcome } from "./types.ts";
@@ -100,6 +100,10 @@ interface TaskCtx {
   reports: string[];
   previousFailure: string | undefined;
   lastHarnessFix: string | undefined;
+  /** F19: what the next builder session must be told about the last failed builder attempt. */
+  implNote: string | undefined;
+  /** F19: the blocker and major findings of the last failed review, for that note. */
+  lastReviewFindings: string | undefined;
   risk: Risk;
   /** Events of this task since its last task-start. */
   past: FactoryEvent[];
@@ -111,6 +115,17 @@ function taskEvents(d: Deps, id: string): FactoryEvent[] {
   const all = readEvents(d.paths.events).filter((e) => e.task === id);
   const start = all.map((e) => e.type).lastIndexOf("task-start");
   return start < 0 ? [] : all.slice(start + 1);
+}
+
+/**
+ * F19 (owner, 2026-11-29; resume-sg#87): the note for the builder session after a failed builder attempt. Before, a
+ * failed attempt's worktree was reset silently and the next attempt believed its fix was still there.
+ */
+export function implNote(attempt: number, partialKept: string | undefined, reviewFindings: string | undefined): string {
+  const head = partialKept
+    ? `Note from the coordinator: builder attempt ${attempt} ended with a valid Test-defect. Its src/ changes were kept as the commit "factory(impl): partial" (${partialKept}); every other change was discarded. Continue from that commit.`
+    : `Note from the coordinator: builder attempt ${attempt} failed, and all its changes were discarded (the worktree was reset to the last commit). Redo every change you still need.`;
+  return reviewFindings ? `${head}\nBlocker and major findings of the last review: ${reviewFindings.slice(0, 2000)}` : head;
 }
 
 /** The failure line the next session sees: a test defect, the review findings for QA (F18), or the reason. */
@@ -134,6 +149,8 @@ function rebuild(c: TaskCtx): void {
     c.history.push({ stage, attempt: Number(e.attempt), passed: e.passed === true, reason: String(e.reason ?? "") });
     c.previousFailure = e.passed === true ? undefined : failureLine(stage, String(e.reason ?? ""), c.testDefect ? String(e.test_defect) : undefined, c.testFindings ? String(e.test_findings) : undefined);
     if (typeof e.harness_fix_proposal === "string") c.lastHarnessFix = e.harness_fix_proposal;
+    if (stage === "review") c.lastReviewFindings = typeof e.review_findings === "string" ? e.review_findings : undefined;
+    if (stage === "impl") c.implNote = e.passed === true ? undefined : implNote(Number(e.attempt), typeof e.partial_kept === "string" ? e.partial_kept : undefined, c.lastReviewFindings);
     if (e.risk === "low" || e.risk === "high") c.risk = e.risk;
   }
 }
@@ -158,7 +175,7 @@ export async function restartTask(d: Deps, issue: Issue, reason: string): Promis
 export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
   const id = taskId(issue);
   const res: TaskResult = { task: id, final: "ready", stoppedForTime: false, turns: 0, costUsd: 0, blockedActions: 0 };
-  const c: TaskCtx = { issue, id, max: d.cfg.max_impl_attempts, implAttempts: 0, testRuns: 0, testDefect: false, escalateNow: false, testFindings: false, badTestFiles: false, history: [], reports: [], previousFailure: undefined, lastHarnessFix: undefined, risk: "high", past: [], grants: [] };
+  const c: TaskCtx = { issue, id, max: d.cfg.max_impl_attempts, implAttempts: 0, testRuns: 0, testDefect: false, escalateNow: false, testFindings: false, badTestFiles: false, history: [], reports: [], previousFailure: undefined, lastHarnessFix: undefined, implNote: undefined, lastReviewFindings: undefined, risk: "high", past: [], grants: [] };
   const gd = decideGrants(issue);
   c.grants = gd.grants;
   if (gd.grants.length || gd.refused) d.events.write({ ts: isoUtc(d.now()), type: "grants", task: id, granted: gd.grants.join(","), ...(gd.refused ? { refused: gd.refused } : {}) });
@@ -209,7 +226,9 @@ export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
     const start = d.now();
     const rp = STAGE_ROLE[stage] === "coordinator" ? undefined : reportPath(d.paths.reportsDir, issue.repo, issue.number, stage, attempt, start);
     d.events.write({ ts: isoUtc(start), type: "stage-start", task: id, stage, attempt, ...(rp ? { report: rp } : {}) });
-    const out = await runStage(d, issue, stage, attempt, { worktree, branch, previousFailure: c.previousFailure, reports: c.reports, reportPath: rp, grants: c.grants });
+    // F19: a builder session after a failed builder attempt is told what happened to that attempt's changes.
+    const previousFailure = stage === "impl" && c.implNote ? [c.previousFailure, c.implNote].filter(Boolean).join("\n") : c.previousFailure;
+    const out = await runStage(d, issue, stage, attempt, { worktree, branch, previousFailure, reports: c.reports, reportPath: rp, grants: c.grants });
     const end = d.now();
     if (stage === "impl") c.implAttempts++;
     if (stage === "tests") c.testRuns++;
@@ -224,6 +243,9 @@ export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
     if (out.prUrl) res.prUrl = out.prUrl;
     if (out.proposedHarnessFix) c.lastHarnessFix = out.proposedHarnessFix;
     c.history.push({ stage, attempt, passed: out.passed, reason: out.reason });
+    const reviewFindings = stage === "review" && !out.passed && rp && existsSync(rp) ? blockingFindings(readFileSync(rp, "utf8")) : undefined;
+    if (stage === "review") c.lastReviewFindings = reviewFindings;
+    if (stage === "impl") c.implNote = out.passed ? undefined : implNote(attempt, out.partialKept?.join(", "), c.lastReviewFindings);
     // Row first, then the event: a resume trusts the event, so a finished stage is never logged twice.
     d.ledger.append({ task: id, stage, role: STAGE_ROLE[stage], start: isoUtc(start), end: isoUtc(end), turns: out.turns, cost: out.costUsd, outcome: out.passed ? "pass" : "fail", escalated: false, harness_fix: "" });
     d.events.write({
@@ -241,6 +263,8 @@ export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
       ...(c.escalateNow ? { escalate: true } : {}),
       ...(c.testFindings && out.testFindings ? { test_findings: out.testFindings } : {}),
       ...(c.badTestFiles && out.badTestFiles ? { bad_test_files: out.badTestFiles.join(", ") } : {}),
+      ...(reviewFindings ? { review_findings: reviewFindings } : {}),
+      ...(out.partialKept ? { partial_kept: out.partialKept.join(", ") } : {}),
     });
     c.previousFailure = out.passed ? undefined : failureLine(stage, out.reason, c.testDefect ? (out.testDefect ?? "") : undefined, c.testFindings ? out.testFindings : undefined);
     state = await advance(d, c, stage, out.passed, res);
@@ -340,8 +364,15 @@ async function runRole(d: Deps, issue: Issue, role: Role, stage: Stage, attempt:
   else if (!r.ok) failure = r.summary;
   else if (badFiles.length) failure = `non-test files under tests/ (only .ts, .tsx or .json, no tmp_* or scratch*): ${badFiles.join(", ")}`;
   if (failure) {
+    // F19 (owner, 2026-11-29; resume-sg#87): when the only failure is a valid Test-defect (no out-of-scope write, a
+    // good report, a session that ended normally), the builder's src/ changes are kept as a partial commit.
+    let partialKept: string[] | undefined;
+    if (role === "builder" && defect && failure === r.summary) {
+      const src = changed.filter((p) => p.startsWith("src/"));
+      if (src.length && (await d.workspace.commitPaths(c.worktree, src, `factory(impl): partial ${issue.repo}#${issue.number} attempt ${attempt}`, role))) partialKept = src.sort();
+    }
     await d.workspace.reset(c.worktree);
-    return { passed: false, reason: failure, ...base, ...fix };
+    return { passed: false, reason: failure, ...base, ...fix, ...(partialKept ? { partialKept } : {}) };
   }
   if (role === "reviewer" || role === "compliance") {
     if (changed.length) return { passed: false, reason: `read-only role ${role} changed files`, ...base, ...fix };

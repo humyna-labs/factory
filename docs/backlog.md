@@ -462,6 +462,20 @@ coach reviews it before any "approved to run <sha>".
   usual rule applies. Code: coordinator/src/qa-routing.ts, state.ts, coordinator.ts; tests: test/qa-routing.test.ts
   (32 cases, 13 of 13 mutants killed). Evidence: #84 restart 1 escalated after builder attempts 2 and 3 could not fix
   two test-side review majors (a committed tests/tmp_edit.py and a missing test).
+- [x] **F19 The next builder attempt knows what happened to the last one's changes.** S, medium. Owner, 2026-11-29
+  (built on factory/v1.3; resume-sg#87; lesson FL-46): after any failed builder attempt the next builder prompt says
+  either that all its changes were discarded and must be redone, or, when the only failure was a valid Test-defect (no
+  out-of-scope write, a good report, a session that ended normally), that its src/ changes were kept as the commit
+  "factory(impl): partial" and the work continues from it. The note carries the blocker and major findings of the last
+  failed review (at most 2000 characters). All checks and the review still run in full. Code: coordinator.ts
+  (implNote, the partial commit), qa-routing.ts (blockingFindings); tests: test/impl-notes.test.ts (11 cases, a replay
+  of #87 and a run with the real shell gates showing a kept partial leaves the worktree clean for F01a; 13 of 14 mutants
+  killed, the 14th equivalent because the path guard lets the builder write only src/).
+- [x] **FL-46 A failed builder attempt was reset, and the next attempt did not know.** Lesson, owner 2026-11-29
+  (resume-sg#87): attempt 2 fixed a CSS rule and named a test defect; the coordinator reset the worktree on the FAIL;
+  attempt 3 believed the fix was still there, review 3 failed on the same major, and the task escalated (5.70 USD).
+  Fixed by F19. Related: FL-19 (keeping a failed builder's src/ changes was deferred then; the owner now allows it
+  only for a valid Test-defect).
 
 ## Needs live sessions or the human
 

@@ -45,6 +45,8 @@ export interface StageOutcome {
   testFindings?: string;
   /** F18, QA only: files under tests/ that are not tests; the stage fails and QA reruns. */
   badTestFiles?: string[];
+  /** F19, builder only: the src/ files of a failed attempt kept as a "factory(impl): partial" commit. */
+  partialKept?: string[];
   risk?: Risk;
   prUrl?: string;
   /** F01a/F01b: a gate changed files it must not touch; the task escalates without another attempt. */
