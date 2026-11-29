@@ -476,6 +476,12 @@ coach reviews it before any "approved to run <sha>".
   attempt 3 believed the fix was still there, review 3 failed on the same major, and the task escalated (5.70 USD).
   Fixed by F19. Related: FL-19 (keeping a failed builder's src/ changes was deferred then; the owner now allows it
   only for a valid Test-defect).
+- [x] **F20 Child output keeps multi-byte characters whole.** S, high. Operator, 2026-11-30 (built on factory/v1.3;
+  resume-sg#88): exec decoded each stdout and stderr chunk on its own, so a UTF-8 character split across two pipe
+  chunks became two U+FFFD characters. The fail-first check reads the test diff through exec; #88's 87 KB diff split a
+  Chinese character at a 64 KB boundary, the patch no longer applied to the baseline, and the task escalated in QA's
+  second run (3.18 USD). Now one StringDecoder per stream, flushed at close; it also protects role session streams.
+  Tests: test/exec-utf8.test.ts (7 cases; 4 deterministic split cases fail on the old code; 5 of 5 mutants killed).
 
 ## Needs live sessions or the human
 
