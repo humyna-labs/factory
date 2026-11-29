@@ -41,6 +41,10 @@ export interface StageOutcome {
   proposedHarnessFix?: string;
   /** Builder only: a test contradicts the issue (final message line "Test-defect: ..."). */
   testDefect?: string;
+  /** F18, reviewer only: the blocker and major findings, when all of them are under tests/ (they go to QA). */
+  testFindings?: string;
+  /** F18, QA only: files under tests/ that are not tests; the stage fails and QA reruns. */
+  badTestFiles?: string[];
   risk?: Risk;
   prUrl?: string;
   /** F01a/F01b: a gate changed files it must not touch; the task escalates without another attempt. */

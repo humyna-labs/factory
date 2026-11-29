@@ -35,6 +35,10 @@ export interface TransitionContext {
   testRewrites?: number;
   /** F01a/F01b: the failure is a harness integrity problem (a gate changed files); escalate at once. */
   escalateNow?: boolean;
+  /** F18: the failed review's blocker and major findings all name only tests/ paths. */
+  testFindingsOnly?: boolean;
+  /** F18: QA left files under tests/ that are not tests (not .ts/.tsx/.json, or tmp_* / scratch*). */
+  badTestFiles?: boolean;
 }
 
 /** Stages whose failure sends the task back to the builder. */
@@ -47,6 +51,9 @@ const RETRYABLE: readonly Stage[] = ["impl", "verify", "review", "compliance"];
  * A failure in tests (QA) or pr escalates at once.
  * A builder failure that names a defective test goes back to tests up to MAX_TEST_REWRITES times per task: the
  * builder may not edit tests, so retrying impl cannot fix it (jd2cv-m1, resume-sg#4).
+ * F18 (owner, 2026-11-29; resume-sg#84): within the same QA rewrite limit, a failed review whose blocker and major
+ * findings are all under tests/ goes back to tests, and so does a tests stage that left non-test files under tests/.
+ * With the rewrites used up, the usual rule applies (review: impl while attempts remain; tests: escalated).
  */
 export function transition(state: State, passed: boolean, ctx: TransitionContext): State {
   if (isTerminal(state)) throw new Error(`no transition out of terminal state ${state}`);
@@ -68,7 +75,10 @@ export function transition(state: State, passed: boolean, ctx: TransitionContext
     }
   }
   if (ctx.escalateNow === true) return "escalated";
-  if (state === "impl" && ctx.testDefect === true && (ctx.testRewrites ?? 0) < MAX_TEST_REWRITES) return "tests";
+  const rewriteLeft = (ctx.testRewrites ?? 0) < MAX_TEST_REWRITES;
+  if (state === "impl" && ctx.testDefect === true && rewriteLeft) return "tests";
+  if (state === "review" && ctx.testFindingsOnly === true && rewriteLeft) return "tests";
+  if (state === "tests" && ctx.badTestFiles === true && rewriteLeft) return "tests";
   if ((RETRYABLE as readonly State[]).includes(state)) {
     return ctx.implAttempts < ctx.maxImplAttempts ? "impl" : "escalated";
   }

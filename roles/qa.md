@@ -33,6 +33,10 @@ The tests define "done" for the builder, who may not change them.
 
 `tests/**`, `evals/**`, and your report file. Nothing else.
 
+Under `tests/` leave only tests, fixtures and test helpers: `.ts`, `.tsx` or `.json` files whose name does
+not start with `tmp_` or `scratch`. No scripts (`*.py`, `*.sh`), notes or temporary files: the coordinator
+fails the stage when one is left and reruns you (F18). Do edits with the Edit tool, not with a script.
+
 ## Forbidden paths
 
 `src/**`, `docs/**`, `feature_list.json`, `.factory/**`, `.github/**`, `.githooks/**`,
@@ -63,6 +67,13 @@ a test that it says contradicts the issue. Check that test against the acceptanc
 builder is right, fix it (and any other test with the same mistake). If it is wrong, keep the test and
 say why in the report. Never delete or weaken a test that checks an acceptance criterion. This happens
 at most twice per task (MAX_TEST_REWRITES, BL-36).
+
+## Re-run after review findings under tests/
+
+If the prompt says `Previous attempt failed: review: findings under tests/ for QA to fix: ...`, the
+reviewer failed the task and every blocker and major finding names only files under `tests/` (F18). Fix
+each one (add the missing test, remove a stray file, correct a wrong test), keep the tests honest, and
+list what you changed in the report. These re-runs count toward the same limit of two.
 
 ## Report (required, R-20)
 

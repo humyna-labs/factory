@@ -23,6 +23,7 @@ import { appendReportIndex, checkReport, reportPath } from "./report.ts";
 import { assessRisk } from "./risk.ts";
 import { isoUtc, type RunsCsvWriter } from "./runs-csv.ts";
 import type { RoleRunner } from "./runner/types.ts";
+import { nonTestFiles, testOnlyFindings } from "./qa-routing.ts";
 import { outOfScope } from "./scope.ts";
 import { isTerminal, stateLabel, STAGES, STATES, transition, type Risk, type Stage, type State } from "./state.ts";
 import { STAGE_ROLE, taskId, type Issue, type Role, type StageOutcome } from "./types.ts";
@@ -91,6 +92,10 @@ interface TaskCtx {
   testDefect: boolean;
   /** F01a/F01b: the last failure must escalate at once. */
   escalateNow: boolean;
+  /** F18: the last finished stage was a failed review whose blocking findings are all under tests/. */
+  testFindings: boolean;
+  /** F18: the last finished stage was a tests stage that left non-test files under tests/. */
+  badTestFiles: boolean;
   history: AttemptRecord[];
   reports: string[];
   previousFailure: string | undefined;
@@ -108,6 +113,13 @@ function taskEvents(d: Deps, id: string): FactoryEvent[] {
   return start < 0 ? [] : all.slice(start + 1);
 }
 
+/** The failure line the next session sees: a test defect, the review findings for QA (F18), or the reason. */
+function failureLine(stage: Stage, reason: string, testDefect: string | undefined, testFindings: string | undefined): string {
+  if (testDefect !== undefined) return `${stage}: Test-defect: ${testDefect}`;
+  if (testFindings !== undefined) return `${stage}: findings under tests/ for QA to fix: ${testFindings}`;
+  return `${stage}: ${reason}`;
+}
+
 /** Rebuild the task context from events (W2-06). */
 function rebuild(c: TaskCtx): void {
   for (const e of c.past) {
@@ -117,8 +129,10 @@ function rebuild(c: TaskCtx): void {
     if (stage === "impl") c.implAttempts++;
     if (stage === "tests") c.testRuns++;
     c.testDefect = typeof e.test_defect === "string";
+    c.testFindings = typeof e.test_findings === "string";
+    c.badTestFiles = typeof e.bad_test_files === "string" && e.bad_test_files !== "";
     c.history.push({ stage, attempt: Number(e.attempt), passed: e.passed === true, reason: String(e.reason ?? "") });
-    c.previousFailure = e.passed === true ? undefined : c.testDefect ? `${stage}: Test-defect: ${String(e.test_defect)}` : `${stage}: ${String(e.reason ?? "")}`;
+    c.previousFailure = e.passed === true ? undefined : failureLine(stage, String(e.reason ?? ""), c.testDefect ? String(e.test_defect) : undefined, c.testFindings ? String(e.test_findings) : undefined);
     if (typeof e.harness_fix_proposal === "string") c.lastHarnessFix = e.harness_fix_proposal;
     if (e.risk === "low" || e.risk === "high") c.risk = e.risk;
   }
@@ -144,7 +158,7 @@ export async function restartTask(d: Deps, issue: Issue, reason: string): Promis
 export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
   const id = taskId(issue);
   const res: TaskResult = { task: id, final: "ready", stoppedForTime: false, turns: 0, costUsd: 0, blockedActions: 0 };
-  const c: TaskCtx = { issue, id, max: d.cfg.max_impl_attempts, implAttempts: 0, testRuns: 0, testDefect: false, escalateNow: false, history: [], reports: [], previousFailure: undefined, lastHarnessFix: undefined, risk: "high", past: [], grants: [] };
+  const c: TaskCtx = { issue, id, max: d.cfg.max_impl_attempts, implAttempts: 0, testRuns: 0, testDefect: false, escalateNow: false, testFindings: false, badTestFiles: false, history: [], reports: [], previousFailure: undefined, lastHarnessFix: undefined, risk: "high", past: [], grants: [] };
   const gd = decideGrants(issue);
   c.grants = gd.grants;
   if (gd.grants.length || gd.refused) d.events.write({ ts: isoUtc(d.now()), type: "grants", task: id, granted: gd.grants.join(","), ...(gd.refused ? { refused: gd.refused } : {}) });
@@ -201,6 +215,8 @@ export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
     if (stage === "tests") c.testRuns++;
     c.testDefect = stage === "impl" && !out.passed && out.testDefect !== undefined;
     c.escalateNow = !out.passed && out.escalate === true;
+    c.testFindings = stage === "review" && !out.passed && out.testFindings !== undefined;
+    c.badTestFiles = stage === "tests" && !out.passed && (out.badTestFiles?.length ?? 0) > 0;
     res.turns += out.turns;
     res.costUsd += out.costUsd;
     res.blockedActions += out.blockedActions;
@@ -223,8 +239,10 @@ export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
       ...(out.proposedHarnessFix ? { harness_fix_proposal: out.proposedHarnessFix } : {}),
       ...(c.testDefect && out.testDefect ? { test_defect: out.testDefect } : {}),
       ...(c.escalateNow ? { escalate: true } : {}),
+      ...(c.testFindings && out.testFindings ? { test_findings: out.testFindings } : {}),
+      ...(c.badTestFiles && out.badTestFiles ? { bad_test_files: out.badTestFiles.join(", ") } : {}),
     });
-    c.previousFailure = out.passed ? undefined : c.testDefect ? `${stage}: Test-defect: ${out.testDefect ?? ""}` : `${stage}: ${out.reason}`;
+    c.previousFailure = out.passed ? undefined : failureLine(stage, out.reason, c.testDefect ? (out.testDefect ?? "") : undefined, c.testFindings ? out.testFindings : undefined);
     state = await advance(d, c, stage, out.passed, res);
   }
   res.final = state;
@@ -238,7 +256,7 @@ export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {
 /** Apply the transition after a finished stage: terminal rows, escalation, then the label. */
 async function advance(d: Deps, c: TaskCtx, stage: Stage, passed: boolean, res: TaskResult): Promise<State> {
   const { issue, id, max } = c;
-  const next = transition(stage, passed, { implAttempts: c.implAttempts, maxImplAttempts: max, risk: c.risk, testDefect: c.testDefect, testRewrites: Math.max(0, c.testRuns - 1), escalateNow: c.escalateNow });
+  const next = transition(stage, passed, { implAttempts: c.implAttempts, maxImplAttempts: max, risk: c.risk, testDefect: c.testDefect, testRewrites: Math.max(0, c.testRuns - 1), escalateNow: c.escalateNow, testFindingsOnly: c.testFindings, badTestFiles: c.badTestFiles });
   const done = (type: string) => c.past.some((e) => e.type === type);
   if (next === "escalated") {
     const input = { issue, failedStage: stage, history: c.history, maxImplAttempts: max, reportPaths: c.reports, ...(c.lastHarnessFix ? { proposedHarnessFix: c.lastHarnessFix } : {}) };
@@ -312,11 +330,15 @@ async function runRole(d: Deps, issue: Issue, role: Role, stage: Stage, attempt:
   // F12: a Test-defect claim sends the task to QA only when nothing else failed on its own (scope, report) and
   // it names an existing tests/ file and line. Otherwise the builder failure policy applies.
   const defect = role === "builder" && r.testDefect && !denied.length && report.ok ? validTestDefects(c.worktree, r.testDefect) : undefined;
-  const fix = { ...(report.proposedHarnessFix ? { proposedHarnessFix: report.proposedHarnessFix } : {}), ...(defect ? { testDefect: defect } : {}) };
+  // F18: a failed review whose blocking findings are all under tests/ goes to QA; QA may leave only test files.
+  const findings = role === "reviewer" && !r.ok && !denied.length && report.ok ? testOnlyFindings(readFileSync(rp, "utf8")) : undefined;
+  const badFiles = role === "qa" && !denied.length && report.ok && r.ok ? nonTestFiles(c.worktree, changed) : [];
+  const fix = { ...(report.proposedHarnessFix ? { proposedHarnessFix: report.proposedHarnessFix } : {}), ...(defect ? { testDefect: defect } : {}), ...(findings ? { testFindings: findings } : {}), ...(badFiles.length ? { badTestFiles: badFiles } : {}) };
   let failure: string | undefined;
   if (denied.length) failure = `out-of-scope writes by ${role}: ${denied.join(", ")}`;
   else if (!report.ok) failure = `report check failed: ${report.problems.join("; ")}`;
   else if (!r.ok) failure = r.summary;
+  else if (badFiles.length) failure = `non-test files under tests/ (only .ts, .tsx or .json, no tmp_* or scratch*): ${badFiles.join(", ")}`;
   if (failure) {
     await d.workspace.reset(c.worktree);
     return { passed: false, reason: failure, ...base, ...fix };

@@ -454,6 +454,14 @@ coach reviews it before any "approved to run <sha>".
   rules; the builder may not write it and no Grants line can open it, so the task escalated after 3 builder attempts
   (5.42 USD). The owner replaced the lint rules with source-scan tests in #84 and #87. A later check in the coordinator
   could refuse to start a task whose Paths name a file outside both ranges.
+- [x] **F18 Work only QA can do goes back to QA.** S, medium. Owner, 2026-11-29 (built on factory/v1.3; resume-sg#84):
+  a failed review whose blocker and major findings all name only tests/ paths goes to the tests stage, not to the
+  builder; minors never decide the route, and any doubt (no readable path, a path outside tests/, an unparsed table)
+  keeps the builder route. QA may leave only .ts, .tsx or .json files under tests/ whose name does not start with tmp_
+  or scratch; otherwise the tests stage fails and QA reruns. Both count toward MAX_TEST_REWRITES (2); after that the
+  usual rule applies. Code: coordinator/src/qa-routing.ts, state.ts, coordinator.ts; tests: test/qa-routing.test.ts
+  (32 cases, 13 of 13 mutants killed). Evidence: #84 restart 1 escalated after builder attempts 2 and 3 could not fix
+  two test-side review majors (a committed tests/tmp_edit.py and a missing test).
 
 ## Needs live sessions or the human
 

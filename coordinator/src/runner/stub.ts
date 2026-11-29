@@ -9,8 +9,11 @@ import type { RoleResult, RoleRunner, RoleSession } from "./types.ts";
  *  out-of-scope: also write a file the role may not write.
  *  hang-once: the first time, hang until the process is killed (resume test, W2-06); later, pass.
  *  test-defect: fail and name a defective test (builder, jd2cv-m1). defect-range: the same with a line range (resume-sg#21).
- *  blocked-once: one hook denial, seen both in guard.log and in the session result; then pass. */
-export type StubStep = "pass" | "fail" | "no-report" | "out-of-scope" | "hang-once" | "test-defect" | "blocked-once" | "defect-out-of-scope" | "defect-missing-file" | "defect-range";
+ *  blocked-once: one hook denial, seen both in guard.log and in the session result; then pass.
+ *  review-tests-only: reviewer FAIL whose major findings are all under tests/ (a src/ minor too) (F18).
+ *  review-mixed: reviewer FAIL with a major under tests/ and a major under src/ (F18).
+ *  scratch-file: QA passes but also leaves tests/tmp_edit.py (F18). */
+export type StubStep = "pass" | "fail" | "no-report" | "out-of-scope" | "hang-once" | "test-defect" | "blocked-once" | "defect-out-of-scope" | "defect-missing-file" | "defect-range" | "review-tests-only" | "review-mixed" | "scratch-file";
 export type Scenario = Partial<Record<Role | "verify" | "red", StubStep[]>> & { changes?: string[] };
 export type Scenarios = Record<string, Scenario>;
 
@@ -24,7 +27,8 @@ export function stubReport(s: RoleSession, step: StubStep): string {
   return [
     `# Run report stub ${s.issue.repo}-${s.issue.number}-${s.stage}-${s.attempt}`,
     "## 1. Outcome",
-    step === "fail" ? "Failed (stub)." : "Done (stub).",
+    step === "fail" || step.startsWith("review-") ? "Failed (stub)." : "Done (stub).",
+    ...(step.startsWith("review-") ? ["## 2. Findings", ...reviewTable(s, step)] : []),
     "## 5. Surprises",
     "none (deterministic stub)",
     "## 6. Reusable practices",
@@ -35,6 +39,18 @@ export function stubReport(s: RoleSession, step: StubStep): string {
     step === "fail" ? "| Problem | Fix | Size | Risk |\n|---|---|---|---|\n" + fix : fix,
     "",
   ].join("\n");
+}
+
+/** F18: the findings table of a failing stub review. */
+function reviewTable(s: RoleSession, step: StubStep): string[] {
+  const slug = `issue-${s.issue.number}`;
+  return [
+    "| file:line | severity | finding | suggested fix |",
+    "|---|---|---|---|",
+    `| tests/tmp_edit.py:1 | major | a scratch script was committed | delete it |`,
+    `| \`tests/unit/${slug}.test.ts:3\` | major | criterion 2 has no test | add the test |`,
+    step === "review-mixed" ? `| src/features/${slug}.ts:1 | major | wrong result | fix it |` : `| src/features/${slug}.ts:1 | minor | a comment is stale | optional |`,
+  ];
 }
 
 function write(root: string, rel: string, content: string): void {
@@ -74,6 +90,7 @@ export class StubRunner implements RoleRunner {
       for (const rel of sc.changes ?? [`src/features/${slug}.ts`]) write(s.worktree, rel, `// stub implementation for ${id}, attempt ${s.attempt}\nexport const attempt = ${s.attempt};\n`);
     }
     if (step === "defect-out-of-scope") write(s.worktree, "tests/unit/sneaky.test.ts", "// out of scope\n");
+    if (step === "scratch-file") write(s.worktree, "tests/tmp_edit.py", "print(1)\n");
     if (step === "out-of-scope") write(s.worktree, s.role === "qa" ? "src/sneaky.ts" : "tests/unit/sneaky.test.ts", "// out of scope\n");
     if (step !== "no-report") {
       mkdirSync(dirname(s.reportPath), { recursive: true });
@@ -88,7 +105,7 @@ export class StubRunner implements RoleRunner {
       appendFileSync(this.guardLog, `2026-01-01T00:00:00Z role=${s.role} tool=Bash rule=B3 target=ls tests/\n`);
       return { ok: true, turns: 1, costUsd: 0, blockedActions: 1, summary: `stub ${s.role} blocked once` };
     }
-    const failed = step === "fail";
+    const failed = step === "fail" || step === "review-tests-only" || step === "review-mixed";
     return { ok: !failed, turns: 1, costUsd: 0, blockedActions: 0, summary: failed ? `stub ${s.role} failed on attempt ${s.attempt}` : `stub ${s.role} ${step}` };
   }
 }
