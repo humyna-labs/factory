@@ -164,7 +164,12 @@ export class GitWorkspace {
    */
   /** F01a: commit only the given paths (never `git add -A`). Returns false if they had no change. */
   async commitPaths(worktree: string, paths: string[], subject: string, role: LedgerRole): Promise<boolean> {
-    await this.git(worktree, ["add", "--", ...paths]);
+    // F23 (resume-sg#102): a file the session removed with `git rm` is in neither the worktree nor the index, and
+    // `git add -- <it>` fails with "pathspec did not match". Its removal is already staged and the path-limited
+    // commit below takes it, so only paths still in the worktree or the index are added.
+    const indexed = new Set((await this.git(worktree, ["ls-files", "-z", "--", ...paths])).split("\0").filter(Boolean));
+    const toAdd = paths.filter((p) => indexed.has(p) || existsSync(join(worktree, p)));
+    if (toAdd.length) await this.git(worktree, ["add", "--", ...toAdd]);
     if (!(await this.git(worktree, ["diff", "--cached", "--name-only"])).trim()) return false;
     await this.git(worktree, ["commit", "-q", "-m", subject.replace(/[^\x20-\x7E]/g, "?"), "-m", `Agent-Role: ${role}`, "--", ...paths]);
     return true;

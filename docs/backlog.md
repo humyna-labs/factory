@@ -500,6 +500,14 @@ coach reviews it before any "approved to run <sha>".
   killed, the 16th equivalent: without merge --abort the forced worktree removal drops the merge state anyway).
   Evidence: #88 escalated three times (19.69 USD); its last branch had one review major left, and a restart redoes
   everything from main.
+- [x] **F23 A partial commit survives files removed with `git rm`.** S, high. Operator, 2026-12-01 (built on
+  factory/v1.3; resume-sg#102): the F19 partial commit added the builder's changed src/ paths with `git add -- <paths>`.
+  The builder had removed two svgs with `git rm`, so they were in neither the worktree nor the index, git refused the
+  pathspec, and the coordinator stopped in the middle of the impl stage (label left on factory:impl, no escalation, no
+  runs.csv row). `commitPaths` now adds only the paths still in the worktree or the index; a removal already staged is
+  taken by the path-limited commit. Code: workspace/git.ts (commitPaths). Tests: test/commit-paths.test.ts (5 cases
+  with real git: the #102 case, a plain rm with a new file, a plain rm alone, removals only and no change, other
+  changes kept out; 4 of 5 mutants killed, the 5th equivalent: `git add --` with no paths exits 0).
 
 ## Needs live sessions or the human
 
