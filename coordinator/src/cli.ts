@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { factoryConfigJsonSchema, loadFactoryConfig } from "./config.ts";
-import { restartTask, runTask, type Deps } from "./coordinator.ts";
+import { continueTask, restartTask, runTask, type Deps } from "./coordinator.ts";
 import { DRY_RUN_FIXTURE, loadFixture, runFixture } from "./dryrun.ts";
 import { EventLog } from "./events.ts";
 import { exec } from "./exec.ts";
@@ -27,7 +27,7 @@ import { GitWorkspace } from "./workspace/git.ts";
 const USAGE = `usage:
   coordinator [run] --dry-run [--resume] [--max-hours N] [--runs-dir DIR] [--verbose]
   coordinator run --queue --max-hours N --repo-dir DIR [--runs-dir DIR]
-  coordinator run --task <repo>#<n> --repo-dir DIR [--runs-dir DIR] [--restart "<reason>"]
+  coordinator run --task <repo>#<n> --repo-dir DIR [--runs-dir DIR] [--restart "<reason>" | --continue "<reason>"]
   coordinator validate-runs <runs.csv>
   coordinator new-product <name> --out DIR [--code-owner HANDLE]
   coordinator schema`;
@@ -39,6 +39,7 @@ async function main(argv: string[]): Promise<number> {
     options: {
       "dry-run": { type: "boolean", default: false },
       restart: { type: "string" },
+      continue: { type: "string" },
       resume: { type: "boolean", default: false },
       queue: { type: "boolean", default: false },
       "max-hours": { type: "string" },
@@ -129,6 +130,12 @@ async function main(argv: string[]): Promise<number> {
   if (!m || m[1] !== cfg.repo.split("/")[1]) throw new Error(`--task must be ${cfg.repo.split("/")[1]}#<n>`);
   const [owner, repo] = cfg.repo.split("/") as [string, string];
   let issue = await gh.getIssue(owner, repo, Number(m[2]));
+  if (values.restart !== undefined && values.continue !== undefined) throw new Error("give --restart or --continue, not both");
+  if (values.continue !== undefined) {
+    if (!values.continue.trim()) throw new Error("--continue needs a reason, for example --continue \"after the review's shadow finding\"");
+    issue = await continueTask(deps, issue, values.continue);
+    console.log(`${taskId(issue)}: continued at the impl stage on its own branch (${values.continue})`);
+  }
   if (values.restart !== undefined) {
     if (!values.restart.trim()) throw new Error("--restart needs a reason, for example --restart \"issue revised to brief v5.2\"");
     issue = await restartTask(deps, issue, values.restart);

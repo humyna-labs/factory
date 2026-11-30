@@ -73,6 +73,33 @@ export class GitWorkspace {
     return { worktree, branch, reused: false };
   }
 
+  /**
+   * F22 (owner, 2026-11-30; resume-sg#88): reopen the local branch of an escalated task in a new worktree and merge the
+   * freshly fetched base into it (a merge, never a rebase or a force). On a conflict the merge is aborted, the worktree
+   * removed and the conflicting paths returned; nothing is resolved here. The base SHA recorded for F16 is the merged base.
+   */
+  async continueBranch(issue: Issue, branch: string): Promise<{ worktree: string; base: string } | { conflicts: string[] }> {
+    const worktree = this.worktreeFor(issue);
+    if (existsSync(worktree)) throw new Error(`the task worktree ${worktree} still exists; nothing to continue from a clean state`);
+    const has = await this.run("git", ["rev-parse", "--verify", "-q", `refs/heads/${branch}`], { cwd: this.o.repoDir, kind: "git", timeoutMs: 30_000 });
+    if (has.code !== 0) throw new Error(`no local branch ${branch} to continue`);
+    if (this.o.pushHookPath) await this.git(this.o.repoDir, ["config", "core.hooksPath", this.o.pushHookPath]);
+    await this.git(this.o.repoDir, ["fetch", "-q", this.o.remote]);
+    await this.git(this.o.repoDir, ["worktree", "add", "-q", worktree, branch]);
+    const opts = { cwd: worktree, kind: "git" as const, timeoutMs: 120_000 };
+    const m = await this.run("git", ["merge", "--no-ff", "--no-edit", "-m", `Merge ${this.base} into ${branch}`, "-m", "Agent-Role: coordinator", this.base], opts);
+    if (m.code !== 0) {
+      const u = await this.run("git", ["diff", "--name-only", "--diff-filter=U", "-z"], opts);
+      const conflicts = u.stdout.split("\0").filter(Boolean).sort();
+      await this.run("git", ["merge", "--abort"], opts);
+      await this.cleanup(worktree);
+      return { conflicts: conflicts.length ? conflicts : [`merge failed: ${m.stderr.trim().split("\n")[0] ?? ""}`] };
+    }
+    const base = (await this.git(worktree, ["rev-parse", this.base])).trim();
+    writeFileSync(join((await this.git(worktree, ["rev-parse", "--absolute-git-dir"])).trim(), BASE_FILE), `${base}\n`);
+    return { worktree, base };
+  }
+
   /** F16: the base SHA recorded when the task worktree was created, or undefined (older worktree, unreadable). */
   async baseSha(worktree: string): Promise<string | undefined> {
     try {

@@ -114,6 +114,9 @@ interface TaskCtx {
 function taskEvents(d: Deps, id: string): FactoryEvent[] {
   const all = readEvents(d.paths.events).filter((e) => e.task === id);
   const start = all.map((e) => e.type).lastIndexOf("task-start");
+  // F22: a continued task counts from its task-continue event (builder attempts, terminal rows, comments).
+  const cont = all.map((e) => e.type).lastIndexOf("task-continue");
+  if (cont > start) return all.slice(cont);
   return start < 0 ? [] : all.slice(start + 1);
 }
 
@@ -138,6 +141,11 @@ function failureLine(stage: Stage, reason: string, testDefect: string | undefine
 /** Rebuild the task context from events (W2-06). */
 function rebuild(c: TaskCtx): void {
   for (const e of c.past) {
+    if (e.type === "task-continue") {
+      c.lastReviewFindings = typeof e.findings === "string" ? e.findings : undefined;
+      c.implNote = continueNote(String(e.branch ?? ""), String(e.reason ?? ""), c.lastReviewFindings);
+      continue;
+    }
     if (e.type === "stage-start" && typeof e.report === "string") c.reports.push(e.report);
     if (e.type !== "stage") continue;
     const stage = e.stage as Stage;
@@ -170,6 +178,47 @@ export async function restartTask(d: Deps, issue: Issue, reason: string): Promis
   await d.workspace.cleanup(wt);
   await setState(d, issue, "ready");
   return { ...issue, labels: [...issue.labels.filter((l) => !l.startsWith("factory:") || l === "factory:blocked"), stateLabel("ready")] };
+}
+
+/** F22: the note for the first builder session of a continued task (the F19 wording for kept work). */
+export function continueNote(branch: string, reason: string, reviewFindings: string | undefined): string {
+  const head = `Note from the coordinator: this task escalated and the owner continued it (${reason}). Your earlier work is kept on the branch ${branch}, with the current main merged in. Continue from it; the builder attempts start again at 1.`;
+  return reviewFindings ? `${head}\nBlocker and major findings of the last review: ${reviewFindings.slice(0, 2000)}` : head;
+}
+
+/** F22: the blocker and major findings of the task's last review: the F19 event field, else its report. */
+function lastReviewFindings(d: Deps, id: string): string | undefined {
+  const ev = readEvents(d.paths.events).filter((e) => e.task === id);
+  const review = [...ev].reverse().find((e) => e.type === "stage" && e.stage === "review");
+  if (!review || review.passed === true) return undefined;
+  if (typeof review.review_findings === "string") return review.review_findings;
+  const start = [...ev].reverse().find((e) => e.type === "stage-start" && e.stage === "review" && typeof e.report === "string");
+  const rp = typeof start?.report === "string" ? start.report : undefined;
+  return rp && existsSync(rp) ? blockingFindings(readFileSync(rp, "utf8")) : undefined;
+}
+
+/**
+ * F22 (owner, 2026-11-30; resume-sg#88): continue an escalated task on its own branch instead of restarting it from
+ * main. Only with the owner's say-so, like a restart. The local branch of the last run is reopened and the current main
+ * merged in; a conflict stops it (reported, never resolved here). Then the task goes to impl with the builder attempts
+ * at 0 and the last review's blocker and major findings in the builder's note, and runs verify, review, compliance and pr.
+ */
+export async function continueTask(d: Deps, issue: Issue, reason: string): Promise<Issue> {
+  const id = taskId(issue);
+  if (issue.state !== "open") throw new Error(`${id} is closed; nothing to continue`);
+  if (!issue.labels.includes(stateLabel("escalated"))) throw new Error(`${id} is not escalated; --continue only continues an escalated task`);
+  const restarts = readEvents(d.paths.events).filter((e) => e.type === "task-restart" && e.task === id).length;
+  const branch = d.workspace.branchForRun(issue, restarts);
+  const r = await d.workspace.continueBranch(issue, branch);
+  const why = reason.replace(/[^\x20-\x7E]/g, "?").slice(0, 200);
+  if ("conflicts" in r) {
+    d.events.write({ ts: isoUtc(d.now()), type: "task-continue-refused", task: id, branch, reason: why, conflicts: r.conflicts.join(", ").slice(0, 500) });
+    throw new Error(`${id}: merging main into ${branch} conflicts in ${r.conflicts.join(", ")}; not continued (the owner decides: resolve by hand or restart)`);
+  }
+  const findings = lastReviewFindings(d, id);
+  d.events.write({ ts: isoUtc(d.now()), type: "task-continue", task: id, branch, base: r.base, reason: why, ...(findings ? { findings } : {}) });
+  await setState(d, issue, "impl");
+  return { ...issue, labels: [...issue.labels.filter((l) => !l.startsWith("factory:") || l === "factory:blocked"), stateLabel("impl")] };
 }
 
 export async function runTask(d: Deps, issue: Issue): Promise<TaskResult> {

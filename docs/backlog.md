@@ -488,6 +488,18 @@ coach reviews it before any "approved to run <sha>".
   one. #88's QA hit its 80-turn limit on full runs and the task escalated (2.43 USD). The prompts now say
   "pnpm test <file>" and "pnpm test -t <name>"; test/role-commands.test.ts keeps every role prompt free of
   "pnpm <script> -- <filter>" (the old prompts fail 3 of its 6 cases; 2 more mutants killed).
+- [x] **F22 Continue an escalated task on its own branch.** M, medium. Owner, 2026-11-30 (built on factory/v1.3;
+  resume-sg#88): `coordinator run --task <repo>#<n> --continue "<reason>"`, only with the owner's say-so, like a
+  restart. The local branch of the task's last run is reopened in a new worktree and the current main merged in (a
+  merge, never a rebase or force); a conflict aborts the merge, removes the worktree, records task-continue-refused
+  with the paths and stops for the owner. Otherwise the task goes to impl with the builder attempts counted from 1, the
+  builder note carries the last review's blocker and major findings (the F19 wording), and verify, review, compliance
+  and pr run as usual; the F16 baseline is the merged main. Code: coordinator.ts (continueTask, continueNote, the
+  events since the continue), workspace/git.ts (continueBranch), cli.ts. Tests: test/continue-task.test.ts (6 cases
+  with real git: a finished continue, a conflict, the refusals, a second escalation recorded again; 15 of 16 mutants
+  killed, the 16th equivalent: without merge --abort the forced worktree removal drops the merge state anyway).
+  Evidence: #88 escalated three times (19.69 USD); its last branch had one review major left, and a restart redoes
+  everything from main.
 
 ## Needs live sessions or the human
 
