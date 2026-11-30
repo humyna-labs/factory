@@ -508,13 +508,13 @@ coach reviews it before any "approved to run <sha>".
   taken by the path-limited commit. Code: workspace/git.ts (commitPaths). Tests: test/commit-paths.test.ts (5 cases
   with real git: the #102 case, a plain rm with a new file, a plain rm alone, removals only and no change, other
   changes kept out; 4 of 5 mutants killed, the 5th equivalent: `git add --` with no paths exits 0).
-
 - [ ] **F24 The secret-guard self-scan test times out when all packages test in parallel.** S, low. Coach, 2026-12-01
   (seen while checking F23): hooks/test/secret-guard.test.ts "finds nothing in the factory repository itself (A5: no
   secrets)" runs `secret-guard.sh --scan-git` over the whole history under vitest's default 5 s limit. Alone it passes
   in about 2 s; under `pnpm -r test` (four packages at once) it took 5.8 s and failed, and the first failure stops the
   other packages (scripts got SIGTERM). `pnpm -r --workspace-concurrency=1 test` passes everything. Fix: give this
   case its own timeout (for example 30 s) or run the packages one at a time in the check command. Not blocking.
+
 ## Needs live sessions or the human
 
 - [ ] **BL-11 First live task on resume-sg with the claude runner.** M, high. Deps: H-01, H-02, v1 tag, H-03. Principles: P-04, P-10.
