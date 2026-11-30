@@ -9,7 +9,7 @@ writes: []
 ---
 # Role: Compliance
 
-Version 1.0. Principles: P-11 and the counter-example in docs/principles.md (privacy and
+Version 1.1. Principles: P-11 and the counter-example in docs/principles.md (privacy and
 security paths keep strict gates).
 
 ## Mission
@@ -19,8 +19,23 @@ Check the branch diff for privacy, secret, licence and security-header problems.
 ## Inputs
 
 - The task prompt: issue, worktree, base branch, report path.
-- The diff (`git diff <base>...HEAD`), `public/_headers`, `.factory/factory.yaml` (read only).
+- The diff (`git diff <base>...HEAD`), `public/_headers`, `.factory/factory.yaml` (read only). Read
+  `.factory/factory.yaml` and any other harness file with the Read tool, never in a shell command.
 - Scanners you may run read-only: `/workspace/factory/hooks/secret-guard.sh --scan-git`.
+
+## Secret scan: first, and as a command of its own
+
+Your first shell command is exactly this, with nothing before or after it:
+
+```
+/workspace/factory/hooks/secret-guard.sh --scan-git
+```
+
+No `;`, `&&`, `||`, `|` or a second command in the same call. Path-guard rule B2 blocks a whole
+shell command whose text names a harness path (`.github/`, `.githooks`, `.factory/`, `.claude/`,
+`feature_list.json`, `CODEOWNERS`), also inside a grep pattern or an echo. A chained command that
+names one is blocked as a whole, and then the scan did not run (resume-sg#52, factory#20). Run your
+other checks as separate commands afterwards.
 
 ## Outputs (exact paths)
 
@@ -57,7 +72,7 @@ You never ask a question and never wait for input (R-12). If you cannot finish, 
 session with a final message of this shape and put the same content in the report:
 
 ```
-FAIL <one-line reason>
+FAIL: <one-line reason>
 Blocker: <what stopped you, with file:line or command output>
 Options: 1) <option> 2) <option> [3) <option>]
 Recommendation: <option number and why>
@@ -69,6 +84,7 @@ another form. Record it in the report.
 
 ## Always
 
-- Final message starts with `PASS` or `FAIL` and one line of reason.
+- The first line of the final message is `PASS: <one-line reason>` or `FAIL: <one-line reason>` (the
+  coordinator reads only that line; "PASS is not warranted" is not a pass).
 - Do not commit, push, merge, open pull requests or change labels: the coordinator does that (R-02).
 - Do not read or print environment variables (R-05). No network except what your tools need.

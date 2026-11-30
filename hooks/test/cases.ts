@@ -36,16 +36,36 @@ export interface GuardCase {
   tool?: "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Bash";
   expect: "allow" | "deny";
   rule: string;
+  /** Extra environment for this case (FACTORY_GRANTS, jd2cv-m1). */
+  env?: Record<string, string>;
 }
 
 const p = (role: string, target: string, expect: "allow" | "deny", rule: string, name = `${role} ${expect} ${target}`): GuardCase => ({ name, role, kind: "path", target, expect, rule });
 const b = (role: string, command: string, expect: "allow" | "deny", rule: string): GuardCase => ({ name: `${role} bash ${expect}: ${command}`, role, kind: "tool", tool: "Bash", target: command, expect, rule });
+
+const GRANTS = "public/_headers,src/security/**,src/templates/**";
+const g = (role: string, target: string, expect: "allow" | "deny", rule: string, grants = GRANTS): GuardCase => ({ ...p(role, target, expect, rule, `${role} ${expect} ${target} with grants ${grants}`), env: { FACTORY_GRANTS: grants } });
 
 export const PATH_GUARD_CASES: GuardCase[] = [
   // A3: builder blocked from tests/ and feature_list.json
   p("builder", "tests/unit/a.test.ts", "deny", "R7"),
   p("builder", "feature_list.json", "deny", "R4"),
   p("builder", "src/App.tsx", "allow", "R7"),
+  // F09 (owner, 2026-11-28): instruction and repo-config files at any depth; hooks/, scripts/, settings/ at the root only.
+  p("builder", "src/CLAUDE.md", "deny", "R3"),
+  p("builder", "src/features/CLAUDE.local.md", "deny", "R3"),
+  p("qa", "tests/AGENTS.md", "deny", "R3"),
+  p("qa", "tests/.gitignore", "deny", "R3"),
+  p("builder", "src/.gitattributes", "deny", "R3"),
+  p("qa", "tests/e2e/.claude/settings.json", "deny", "R3"),
+  p("builder", "CLAUDE.md", "deny", "R3"),
+  p("builder", "hooks/pre.sh", "deny", "R3"),
+  p("qa", "scripts/x.sh", "deny", "R3"),
+  p("qa", "settings/qa.json", "deny", "R3"),
+  p("builder", "src/hooks/useX.ts", "allow", "R7"),
+  p("builder", "src/scripts/run.ts", "allow", "R7"),
+  p("builder", "src/settings/panel.tsx", "allow", "R7"),
+  p("qa", "tests/unit/hooks/useX.test.ts", "allow", "R5"),
   p("builder", "src/features/x.ts", "allow", "R7"),
   p("builder", "src/security/csp.ts", "deny", "R6"),
   p("builder", "src/contracts/api.ts", "deny", "R6"),
@@ -99,6 +119,10 @@ export const PATH_GUARD_CASES: GuardCase[] = [
   b("reviewer", "echo x > src/a.ts", "deny", "B5"),
   b("compliance", "rm notes.txt", "deny", "B5"),
   b("compliance", "/workspace/factory/hooks/secret-guard.sh --scan-git", "allow", "B0"),
+  // resume-sg#52 (factory#20): the scanner chained with a command that names a harness path is blocked as a whole.
+  b("compliance", "/workspace/factory/hooks/secret-guard.sh --scan-git; echo; cat .factory/factory.yaml", "deny", "B2"),
+  b("compliance", "/workspace/factory/hooks/secret-guard.sh --scan-git; git diff main...HEAD --name-only | grep -E '(ci/|\\.github/)'", "deny", "B2"),
+  b("compliance", "cd /tmp/factory-guard-wt && /workspace/factory/hooks/secret-guard.sh --scan-git", "allow", "B0"),
   b("gardener", "ls", "deny", "B6"),
   b("builder", "ln -s /etc/hosts src/h.ts", "deny", "B7"),
   b("qa", "cd tests && ln -sf ../x y", "deny", "B7"),
@@ -120,6 +144,33 @@ export const PATH_GUARD_CASES: GuardCase[] = [
   b("builder", "ls -ln src", "allow", "B0"),
   b("builder", "node -e \"require('fs').unlinkSync('src/x')\"", "allow", "B0"),
   b("builder", "echo login && pnpm lint", "allow", "B0"),
+  // jd2cv-m1 grants: the three grantable paths, for the builder only, never harness paths
+  g("builder", "public/_headers", "allow", "G1"),
+  g("builder", "src/security/keyStore.ts", "allow", "G1"),
+  g("builder", "src/templates/classic/Classic.tsx", "allow", "G1"),
+  g("builder", "src/security/keyStore.ts", "deny", "R6", "public/_headers"),
+  g("builder", "public/_headers", "deny", "R7", "src/security/**"),
+  g("builder", "src/templates/a.css", "deny", "R6", "src/templates/*"),
+  g("builder", "src/security/keyStore.ts", "deny", "R6", "src/security/*"),
+  g("builder", "src/security/keyStore.ts", "deny", "R6", "src/security"),
+  g("builder", "src/templates/a.css", "deny", "R6", "src/templates"),
+  g("builder", "public/_headers", "deny", "R7", "public/_headers2"),
+  g("builder", "public/_headers", "deny", "R7", "public"),
+  g("builder", "src/templates/a.css", "deny", "R6", "src/**"),
+  g("builder", "public/_redirects", "deny", "R7", "public/**"),
+  g("builder", "public/_headers", "deny", "R7", " public/_headers"),
+  g("builder", "src/contracts/api.ts", "deny", "R6"),
+  g("builder", "package.json", "deny", "R7", "public/_headers,package.json"),
+  g("builder", ".github/workflows/ci.yml", "deny", "R3", ".github/**,public/_headers"),
+  g("builder", "src/security/.claude/settings.json", "deny", "R3"),
+  g("builder", "tests/unit/a.test.ts", "deny", "R7"),
+  g("builder", "feature_list.json", "deny", "R4"),
+  g("builder", "src/security/../../.factory/factory.yaml", "deny", "R3"),
+  g("builder", "public/_headers/../../x", "deny", "R7"),
+  g("qa", "public/_headers", "deny", "R5"),
+  g("qa", "src/security/keyStore.ts", "deny", "R5"),
+  g("reviewer", "src/templates/a.css", "deny", "R8"),
+  g("compliance", "public/_headers", "deny", "R8"),
 ];
 
 export interface Outcome {
@@ -129,7 +180,7 @@ export interface Outcome {
 }
 
 export function runPathGuard(script: string, c: GuardCase, env: Record<string, string> = {}): Outcome {
-  const baseEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", FACTORY_REPORTS_DIR: REPORTS, FACTORY_GUARD_LOG: env.FACTORY_GUARD_LOG ?? "/tmp/factory-guard-test.log", ...env };
+  const baseEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", FACTORY_REPORTS_DIR: REPORTS, FACTORY_GUARD_LOG: env.FACTORY_GUARD_LOG ?? "/tmp/factory-guard-test.log", ...c.env, ...env };
   const r =
     c.kind === "path"
       ? spawnSync("bash", [script, c.role, "--check", WT, c.target], { encoding: "utf8", env: baseEnv })

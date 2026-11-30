@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { factoryConfigJsonSchema, loadFactoryConfig } from "./config.ts";
-import { runTask, type Deps } from "./coordinator.ts";
+import { continueTask, restartTask, runTask, type Deps } from "./coordinator.ts";
 import { DRY_RUN_FIXTURE, loadFixture, runFixture } from "./dryrun.ts";
 import { EventLog } from "./events.ts";
 import { exec } from "./exec.ts";
@@ -21,12 +21,13 @@ import { formatDigest, runQueue, writeDigest } from "./queue.ts";
 import { RunsCsvWriter, validateRunsCsv } from "./runs-csv.ts";
 import { ClaudeRunner } from "./runner/claude.ts";
 import { loadRoleConfig } from "./runner/roles.ts";
+import { taskId } from "./types.ts";
 import { GitWorkspace } from "./workspace/git.ts";
 
 const USAGE = `usage:
   coordinator [run] --dry-run [--resume] [--max-hours N] [--runs-dir DIR] [--verbose]
   coordinator run --queue --max-hours N --repo-dir DIR [--runs-dir DIR]
-  coordinator run --task <repo>#<n> --repo-dir DIR [--runs-dir DIR]
+  coordinator run --task <repo>#<n> --repo-dir DIR [--runs-dir DIR] [--restart "<reason>" | --continue "<reason>"]
   coordinator validate-runs <runs.csv>
   coordinator new-product <name> --out DIR [--code-owner HANDLE]
   coordinator schema`;
@@ -37,6 +38,8 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       "dry-run": { type: "boolean", default: false },
+      restart: { type: "string" },
+      continue: { type: "string" },
       resume: { type: "boolean", default: false },
       queue: { type: "boolean", default: false },
       "max-hours": { type: "string" },
@@ -96,11 +99,19 @@ async function main(argv: string[]): Promise<number> {
   const cfg = loadFactoryConfig(join(repoDir, ".factory", "factory.yaml"));
   const paths = runPaths(values["runs-dir"] ?? DEFAULT_RUNS_DIR);
   const gh = new GhGitHub(exec);
+  // F01b: the run checkout must be clean at start; its HEAD is the approved SHA every gate is checked against.
+  const factoryRoot = factoryPath();
+  const head = await exec("git", ["rev-parse", "HEAD"], { cwd: factoryRoot, kind: "git" });
+  const status = await exec("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: factoryRoot, kind: "git" });
+  if (head.code !== 0 || status.code !== 0) throw new Error(`cannot read the factory checkout ${factoryRoot}; refusing to run (F01b)`);
+  const factorySha = head.stdout.trim();
+  const dirty = status.stdout.trim();
+  if (dirty) throw new Error(`the factory checkout ${factoryRoot} is not clean; refusing to run (F01b): ${dirty.split("\n").slice(0, 5).join("; ")}`);
   const deps: Deps = {
     cfg,
     gh,
     runner: new ClaudeRunner({ exec, loadRole: loadRoleConfig, baseBranch: cfg.base_branch, reportsDir: paths.reportsDir, guardLog: paths.guardLog, escalationsDir: paths.escalationsDir }),
-    gates: new ShellGates(cfg, exec),
+    gates: new ShellGates(cfg, exec, { tmpRoot: join(paths.runsDir, "red"), factory: { root: factoryRoot, sha: factorySha } }),
     workspace: new GitWorkspace(exec, { repoDir, worktreesDir: paths.worktreesDir, baseBranch: cfg.base_branch, remote: "origin", pushHookPath: factoryPath(".githooks") }),
     exec,
     ledger: new RunsCsvWriter(paths.runsCsv),
@@ -118,7 +129,19 @@ async function main(argv: string[]): Promise<number> {
   const m = /^([a-z0-9._-]+)#(\d+)$/.exec(values.task);
   if (!m || m[1] !== cfg.repo.split("/")[1]) throw new Error(`--task must be ${cfg.repo.split("/")[1]}#<n>`);
   const [owner, repo] = cfg.repo.split("/") as [string, string];
-  const r = await runTask(deps, await gh.getIssue(owner, repo, Number(m[2])));
+  let issue = await gh.getIssue(owner, repo, Number(m[2]));
+  if (values.restart !== undefined && values.continue !== undefined) throw new Error("give --restart or --continue, not both");
+  if (values.continue !== undefined) {
+    if (!values.continue.trim()) throw new Error("--continue needs a reason, for example --continue \"after the review's shadow finding\"");
+    issue = await continueTask(deps, issue, values.continue);
+    console.log(`${taskId(issue)}: continued at the impl stage on its own branch (${values.continue})`);
+  }
+  if (values.restart !== undefined) {
+    if (!values.restart.trim()) throw new Error("--restart needs a reason, for example --restart \"issue revised to brief v5.2\"");
+    issue = await restartTask(deps, issue, values.restart);
+    console.log(`${taskId(issue)}: restarted from the tests stage (${values.restart})`);
+  }
+  const r = await runTask(deps, issue);
   console.log(`${r.task}: ${r.final}${r.prUrl ? ` ${r.prUrl}` : ""}`);
   return 0;
 }

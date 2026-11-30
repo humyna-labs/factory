@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Issue } from "../types.ts";
-import type { ChecksState, GitHubAdapter, PullRequest } from "./types.ts";
+import { FACTORY_LOGIN, type ChecksState, type GitHubAdapter, type OpenPullRequest, type PullRequest, type PullRequestState } from "./types.ts";
 
 interface Call {
   op: string;
@@ -16,6 +16,10 @@ export class FakeGitHub implements GitHubAdapter {
   readonly comments = new Map<string, string[]>();
   readonly pulls = new Map<string, PullRequest>();
   checksState: ChecksState = "success";
+  /** Tests (F04): open pull requests that someone else opened, keyed like pulls. */
+  readonly foreignPulls = new Map<string, OpenPullRequest>();
+  /** Tests (F04): pull requests closed through closePullRequest, with their comment. */
+  readonly closedPulls: { number: number; comment: string }[] = [];
   private nextNumber = 1000;
 
   private readonly stateFile: string | undefined;
@@ -88,7 +92,10 @@ export class FakeGitHub implements GitHubAdapter {
     return { number, url: `https://github.com/${owner}/${repo}/issues/${number}` };
   }
 
-  async findOrOpenPullRequest(owner: string, repo: string, head: string, _base: string, _title: string, _body: string): Promise<PullRequest> {
+  /** Body of each pull request when it was opened, by head branch (tests only, not persisted). */
+  readonly prBodies = new Map<string, string>();
+
+  async findOrOpenPullRequest(owner: string, repo: string, head: string, _base: string, _title: string, body: string): Promise<PullRequest> {
     this.record("findOrOpenPullRequest", owner, repo, head);
     const k = `${owner}/${repo}:${head}`;
     const existing = this.pulls.get(k);
@@ -96,13 +103,48 @@ export class FakeGitHub implements GitHubAdapter {
     const number = this.nextNumber++;
     const pr: PullRequest = { number, url: `https://github.com/${owner}/${repo}/pull/${number}`, head, merged: false, autoMerge: false, labels: [] };
     this.pulls.set(k, pr);
+    this.prBodies.set(head, body);
     this.persist();
     return pr;
+  }
+
+  async listOpenPullRequests(owner: string, repo: string): Promise<OpenPullRequest[]> {
+    this.record("listOpenPullRequests", owner, repo);
+    const mine = [...this.pulls.entries()]
+      .filter(([k, p]) => k.startsWith(`${owner}/${repo}:`) && !p.merged)
+      .map(([, p]) => ({ number: p.number, url: p.url, head: p.head, author: FACTORY_LOGIN }));
+    const theirs = [...this.foreignPulls.entries()].filter(([k]) => k.startsWith(`${owner}/${repo}:`)).map(([, p]) => p);
+    return [...mine, ...theirs];
+  }
+
+  async closePullRequest(owner: string, repo: string, pr: number, comment: string): Promise<void> {
+    this.record("closePullRequest", owner, repo, pr);
+    for (const m of [this.pulls, this.foreignPulls] as Map<string, { number: number }>[]) {
+      for (const [k, p] of m) if (p.number === pr) m.delete(k);
+    }
+    this.closedPulls.push({ number: pr, comment });
+    this.persist();
   }
 
   async checks(owner: string, repo: string, pr: number): Promise<ChecksState> {
     this.record("checks", owner, repo, pr);
     return this.checksState;
+  }
+
+  /** Tests: polls that still report the PR open before it lands, and a mergeState to report. */
+  pendingPolls = 0;
+  mergeStateOverride: string | undefined;
+
+  async pullRequestState(owner: string, repo: string, pr: number): Promise<PullRequestState> {
+    this.record("pullRequestState", owner, repo, pr);
+    const found = [...this.pulls.values()].find((p) => p.number === pr);
+    if (!found) throw new Error(`fake: no pull request ${pr}`);
+    if (this.mergeStateOverride) return { state: "open", mergeState: this.mergeStateOverride };
+    if (this.pendingPolls > 0) {
+      this.pendingPolls--;
+      return { state: "open", mergeState: "BLOCKED" };
+    }
+    return { state: found.merged ? "merged" : "open", mergeState: found.merged ? "CLEAN" : "BLOCKED" };
   }
 
   async merge(owner: string, repo: string, pr: number): Promise<{ merged: boolean; autoMerge: boolean }> {
