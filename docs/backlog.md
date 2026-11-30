@@ -482,6 +482,12 @@ coach reviews it before any "approved to run <sha>".
   Chinese character at a 64 KB boundary, the patch no longer applied to the baseline, and the task escalated in QA's
   second run (3.18 USD). Now one StringDecoder per stream, flushed at close; it also protects role session streams.
   Tests: test/exec-utf8.test.ts (7 cases; 4 deterministic split cases fail on the old code; 5 of 5 mutants killed).
+- [x] **F21 Role prompts narrow test runs in a form that works.** S, high. Operator, 2026-11-30 (built on factory/v1.3;
+  resume-sg#88): roles/qa.md said "one file: pnpm test -- <file>" and roles/builder.md "pnpm test -- -t <name>". pnpm
+  passes the -- on to vitest, which then ignores the filter: on resume-sg both ran 80 files and 2490 tests instead of
+  one. #88's QA hit its 80-turn limit on full runs and the task escalated (2.43 USD). The prompts now say
+  "pnpm test <file>" and "pnpm test -t <name>"; test/role-commands.test.ts keeps every role prompt free of
+  "pnpm <script> -- <filter>" (the old prompts fail 3 of its 6 cases; 2 more mutants killed).
 
 ## Needs live sessions or the human
 

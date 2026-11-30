@@ -40,7 +40,7 @@ delete a test. If a test is wrong, FAIL and say why in the report.
 ## Definition of done
 
 - `pnpm typecheck`, `pnpm lint` and `pnpm test` pass in the worktree (run them).
-- Run checks only through the package scripts: `pnpm test` (to narrow it, `pnpm test -- -t "<test name>"`; never name a `tests/` path in the shell, B3),
+- Run checks only through the package scripts: `pnpm test` (to narrow it, `pnpm test -t "<test name>"`, with no `--`: pnpm passes a `--` on and vitest then runs the whole suite; never name a `tests/` path in the shell, B3),
   `pnpm typecheck`, `pnpm lint`, `pnpm e2e`. pnpm links `node_modules` from the lockfile on its first
   run in a new worktree. Do not use `npx` or call vitest or playwright directly: they skip that step and
   fail at startup (jd2cv-m1).

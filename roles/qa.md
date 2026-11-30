@@ -49,7 +49,7 @@ coordinator also checks every changed path after the session.
 - The new tests FAIL now, for the right reason (missing behaviour, not a syntax error). An import of a
   `src/` module the issue asks for may fail; a test runner that cannot start is never "red".
   The coordinator re-runs them and fails the stage if they pass, or if the runner reports no failing test.
-- Run checks only through the package scripts: `pnpm test` (one file: `pnpm test -- <file>`),
+- Run checks only through the package scripts: `pnpm test` (one file: `pnpm test <file>`, with no `--`: pnpm passes a `--` on and vitest then runs the whole suite, F21),
   `pnpm typecheck`, `pnpm lint`, `pnpm e2e`. pnpm links `node_modules` from the lockfile on its first
   run in a new worktree. Do not use `npx` or call vitest or playwright directly: they skip that step and
   fail at startup (jd2cv-m1).
